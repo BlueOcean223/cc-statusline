@@ -1,0 +1,7 @@
+{
+  "name": "cc-statusline",
+  "version": "0.1.0",
+  "description": "输入框上方的两行状态条：上下文、TTFT、TPS、费用估算、5 小时/周用量、git 分支、缓存命中率与过期倒计时",
+  "types": "./types/index.d.ts",
+  "license": "MIT"
+}
