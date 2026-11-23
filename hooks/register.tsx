@@ -17,7 +17,17 @@ const FIVE_MIN = 5 * 60 * 1000
 const ONE_HOUR = 60 * 60 * 1000
 const WINDOW_MS: Record<string, number> = { five_hour: 5 * ONE_HOUR, seven_day: 7 * 24 * ONE_HOUR }
 
-const patch = ($: EngineInterface, p: Partial<Snap>) => update($, snap, s => ({ ...s, ...p }))
+// 每次写状态都会触发重绘，值没变就不写。
+const patch = async ($: EngineInterface, p: Partial<Snap>) => {
+  const s = await read($, snap)
+  const isSame = (Object.keys(p) as (keyof Snap)[]).every(
+    k => JSON.stringify(s[k]) === JSON.stringify(p[k]),
+  )
+
+  if (!isSame) {
+    await update($, snap, cur => ({ ...cur, ...p }))
+  }
+}
 
 const fromUsage = (u: Pick<SessionUsage, 'context' | 'rateLimits' | 'cost'>): Partial<Snap> => ({
   ctxTokens: u.context.tokens,
@@ -99,8 +109,20 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await patch($, { ...fromUsage(await $.session.usage()), model: await $.session.model() })
     void refreshVcs($).catch(() => patch($, { branch: undefined }))
+    // 时间只在显示可能变化时写入：缓存最后一分钟按秒，其余 10 秒一档。
     $.clock.every(1000, () => {
-      void $.clock.now().then(t => update($, now, () => t))
+      void (async () => {
+        const t = await $.clock.now()
+        const s = await read($, snap)
+        const left =
+          s.cacheTouchedAt === undefined ? Infinity : s.cacheTouchedAt + (s.cacheTtlMs ?? FIVE_MIN) - t
+        const step = left > -1000 && left <= 61_000 ? 1000 : 10_000
+        const bucket = Math.floor(t / step) * step
+
+        if ((await read($, now)) !== bucket) {
+          await update($, now, () => bucket)
+        }
+      })()
     })
 
     return next(e)
@@ -329,7 +351,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column" gap={0}>
         {rows.map(r => (
-          <Svg source={r.source} alt={r.alt} width={r.width} height={r.height} isInteractive />
+          <Svg source={r.source} alt={r.alt} width={r.width} height={r.height} />
         ))}
       </Box>
     )

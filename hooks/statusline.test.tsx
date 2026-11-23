@@ -125,6 +125,8 @@ test('一次请求后各项指标算对并画出来', async ($, on) => {
     const ui = await $.ui.mount({ ...BAND, surface })
     const svgs = await ui.findAll({ type: 'Svg' })
     expect(svgs).toHaveLength(2)
+    // 可交互模式用 iframe 绘制，内容一变就整体重载、会闪，所以不用
+    expect(svgs.every(x => x.props.isInteractive === undefined)).toBe(true)
 
     const [row1, row2] = svgs.map(x => String(x.props.source))
     const has = (row: string | undefined, text: string) => expect(row).toContain(`>${text}</text>`)
