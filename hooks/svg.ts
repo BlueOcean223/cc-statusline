@@ -15,7 +15,7 @@ export type Tone =
   | 'cost'
   | 'git'
 
-export type IconName = 'model' | 'git' | 'cache' | 'ttft' | 'speed' | 'cost' | 'timer'
+export type IconName = 'model' | 'git' | 'cache' | 'ttft' | 'speed' | 'cost'
 
 export type Piece =
   | { t: 'icon'; name: IconName }
@@ -90,8 +90,6 @@ const ICONS: Record<IconName, string> = {
   ttft: '<path d="M6 2h12v5l-4 5 4 5v5H6v-5l4-5-4-5zm2 2v2.3l4 5 4-5V4z"/>',
   speed: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
   cost: '<circle cx="12" cy="12" r="10"/><path class="c-cut" d="M12.9 5.5v1.3c1.6.2 2.8 1.1 3 2.6h-2c-.1-.6-.7-1-1.9-1-1.1 0-1.7.4-1.7 1 0 .6.5.9 2 1.2 2.5.5 3.9 1.2 3.9 3.1 0 1.5-1.2 2.6-3.3 2.8v1.3h-1.6v-1.3c-1.9-.2-3.2-1.2-3.3-2.9h2c.1.8.8 1.2 2.1 1.2 1.2 0 1.9-.4 1.9-1.1 0-.6-.5-.9-2.1-1.2-2.4-.5-3.8-1.2-3.8-3 0-1.4 1.1-2.4 2.8-2.7V5.5z"/>',
-  timer:
-    '<path d="M9 1h6v2H9z"/><path d="M19 7.4l1.4-1.4-1.4-1.4-1.5 1.5A9 9 0 1019 7.4zM12 21a7 7 0 110-14 7 7 0 010 14z"/><path d="M11 9h2v5h-2z"/>',
 }
 
 const FONT = 12

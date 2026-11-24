@@ -138,6 +138,7 @@ test('一次请求后各项指标算对并画出来', async ($, on) => {
     has(row1, '5%')
     has(row1, '10k')
     has(row1, '90% hit')
+    has(row1, '4m')
     has(row1, '$0.75')
 
     has(row2, '1.2s')
@@ -149,7 +150,6 @@ test('一次请求后各项指标算对并画出来', async ($, on) => {
     has(row2, '91%')
     has(row2, `${weekday} ${hm('2026-11-26T10:00:00Z')}`)
     has(row2, '↑34%')
-    has(row2, '4m')
 
     // 删掉的项不再出现
     expect(`${row1}${row2}`).not.toMatch(/会话 \d|请求数|工具/)

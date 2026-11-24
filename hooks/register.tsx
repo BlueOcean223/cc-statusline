@@ -3,7 +3,7 @@ import type { EngineInterface, Register, SessionUsage } from 'claude-code'
 
 import type { Limit, Snap } from '../types'
 import { rowSvg } from './svg'
-import type { Seg, Tone } from './svg'
+import type { Piece, Seg, Tone } from './svg'
 
 const EMPTY: Snap = { limits: [], sessionCacheRead: 0, sessionInputTotal: 0 }
 
@@ -196,7 +196,7 @@ export const register: Register = on => {
     const levelTone = (pct: number, base: Tone, warnAt = 75, critAt = 90): Tone =>
       pct >= critAt ? 'crit' : pct >= warnAt ? 'warn' : base
 
-    // 第一行：模型、git、上下文、缓存命中、费用
+    // 第一行：模型、git、上下文、缓存命中与过期、费用
     const row1: Seg[] = []
 
     if (s.model !== undefined) {
@@ -250,17 +250,39 @@ export const register: Register = on => {
     if (s.hitRate !== undefined) {
       const pct = Math.round(s.hitRate * 100)
       const session = s.sessionInputTotal > 0 ? Math.round((s.sessionCacheRead / s.sessionInputTotal) * 100) : pct
+      const pieces: Piece[] = [
+        { t: 'icon', name: 'cache' },
+        { t: 'text', s: `${pct}% hit` },
+      ]
+      let expiry = ''
+
+      // 缓存过期倒计时跟在命中率后面；快过期变黄，过期变红。
+      if (s.cacheTouchedAt !== undefined) {
+        const ttl = s.cacheTtlMs ?? FIVE_MIN
+        const ttlName = ttl === ONE_HOUR ? '1 小时' : '5 分钟'
+        const left = s.cacheTouchedAt + ttl - t
+
+        if (e.props.isWorking) {
+          pieces.push({ t: 'text', s: ttl === ONE_HOUR ? '1h' : '5m' })
+          expiry = `\n缓存（${ttlName}）正在随请求续期`
+        } else if (left > 0) {
+          pieces.push({ t: 'text', s: countdown(left), tone: left <= 60_000 ? 'warn' : undefined })
+          expiry = `\n缓存约在 ${resetAt(s.cacheTouchedAt + ttl, t)} 过期（${ttlName} TTL，按最近一次请求推算）`
+        } else {
+          pieces.push({ t: 'text', s: 'expired', tone: 'crit' })
+          expiry = '\n缓存已过期，下一次请求会重新写入'
+        }
+      }
+
       row1.push({
         tone: pct < 40 ? 'crit' : pct < 80 ? 'warn' : 'cache',
         title:
           `最近一次请求缓存命中 ${pct}%` +
           `\n缓存读取 ${(s.lastCacheRead ?? 0).toLocaleString()} token` +
           ((s.lastCacheWrite ?? 0) > 0 ? ` · 写入 ${(s.lastCacheWrite ?? 0).toLocaleString()} token` : '') +
-          `\n本会话累计命中 ${session}%`,
-        pieces: [
-          { t: 'icon', name: 'cache' },
-          { t: 'text', s: `${pct}% hit` },
-        ],
+          `\n本会话累计命中 ${session}%` +
+          expiry,
+        pieces,
       })
     }
 
@@ -277,7 +299,7 @@ export const register: Register = on => {
       })
     }
 
-    // 第二行：首字延迟、速度、额度、缓存过期
+    // 第二行：首字延迟、速度、额度
     const row2: Seg[] = []
 
     if (s.ttftMs !== undefined) {
@@ -324,24 +346,6 @@ export const register: Register = on => {
           ...(showPace && pace !== undefined
             ? [{ t: 'text' as const, s: `${pace > 0 ? '↑' : '↓'}${Math.round(Math.abs(pace))}%`, tone: (pace > 0 ? 'warn' : 'run') as Tone }]
             : []),
-        ],
-      })
-    }
-
-    if (s.cacheTouchedAt !== undefined) {
-      const ttl = s.cacheTtlMs ?? FIVE_MIN
-      const left = s.cacheTouchedAt + ttl - t
-      const isLive = e.props.isWorking
-      row2.push({
-        tone: isLive ? 'run' : left <= 0 ? 'crit' : left <= 60_000 ? 'warn' : 'run',
-        title: isLive
-          ? `缓存（${ttl === ONE_HOUR ? '1 小时' : '5 分钟'}）正在随请求续期`
-          : left > 0
-            ? `缓存约在 ${resetAt(s.cacheTouchedAt + ttl, t)} 过期（${ttl === ONE_HOUR ? '1 小时' : '5 分钟'} TTL，按最近一次请求推算）`
-            : '缓存已过期，下一次请求会重新写入',
-        pieces: [
-          { t: 'icon', name: 'timer' },
-          { t: 'text', s: isLive ? (ttl === ONE_HOUR ? '1h' : '5m') : left > 0 ? countdown(left) : 'expired' },
         ],
       })
     }
