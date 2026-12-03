@@ -1,0 +1,16 @@
+{
+  "name": "cc-statusline",
+  "owner": {
+    "name": "BlueOcean223"
+  },
+  "metadata": {
+    "description": "cc-statusline：Claude Code 桌面端状态条 mod"
+  },
+  "plugins": [
+    {
+      "name": "cc-statusline",
+      "source": "./",
+      "description": "Claude Code 桌面端输入框上方的两行状态条：模型、git、上下文、缓存、费用、首字延迟、速度和 5 小时/周额度"
+    }
+  ]
+}

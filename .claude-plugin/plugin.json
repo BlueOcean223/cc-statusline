@@ -1,7 +1,11 @@
 {
   "name": "cc-statusline",
   "version": "0.1.0",
-  "description": "输入框上方的两行状态条：上下文、TTFT、TPS、费用估算、5 小时/周用量、git 分支、缓存命中率与过期倒计时",
-  "types": "./types/index.d.ts",
-  "license": "MIT"
+  "description": "Claude Code 桌面端输入框上方的两行状态条：模型、git、上下文、缓存、费用、首字延迟、速度和 5 小时/周额度",
+  "author": { "name": "BlueOcean223" },
+  "homepage": "https://github.com/BlueOcean223/cc-statusline",
+  "repository": "https://github.com/BlueOcean223/cc-statusline",
+  "license": "MIT",
+  "keywords": ["statusline", "status-bar", "desktop", "mod"],
+  "types": "./types/index.d.ts"
 }
