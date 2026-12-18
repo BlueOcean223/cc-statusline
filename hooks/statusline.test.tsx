@@ -32,15 +32,20 @@ test('一次请求后各项指标算对并画出来', async ($, on) => {
   }))
   on('session.cwd', () => ({ value: '/repo' }))
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
-  on('vcs.detect', () => ({
-    vcs: 'git',
-    root: '/repo',
-    mainRoot: null,
-    revision: 'abc1234def',
-    branch: 'main',
-    defaultBranch: 'main',
-    remote: null,
-  }))
+  let detects = 0
+  on('vcs.detect', () => {
+    detects += 1
+
+    return {
+      vcs: 'git',
+      root: '/repo',
+      mainRoot: null,
+      revision: 'abc1234def',
+      branch: 'main',
+      defaultBranch: 'main',
+      remote: null,
+    }
+  })
   on('vcs.status', () => ({
     changes: [
       { path: 'a.ts', state: 'modified' },
@@ -114,6 +119,9 @@ test('一次请求后各项指标算对并画出来', async ($, on) => {
   // 再过 60s，缓存剩 5m - 63s = 3:57（从请求发出算起，界面按秒刷新）
   await clock.advance(60_000)
 
+  // 启动时一次，之后空闲时每 30 秒刷新一次 git
+  expect(detects).toBeGreaterThanOrEqual(3)
+
   const hm = (iso: string) => {
     const d = new Date(Date.parse(iso))
 
@@ -156,4 +164,54 @@ test('一次请求后各项指标算对并画出来', async ($, on) => {
 
     await ui.unmount()
   }
+})
+
+test('新版引擎给出 promptCache 时按它倒计时，过期后显示要重新写入的 token', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 })
+  const promptCache = { isWarm: true, expiresAt: T0 + 30 * 60_000, ttl: '1h' as const, recacheTokens: 84_000 }
+
+  on('session.usage', () => ({
+    value: { startedAt: T0, context: { window: 200_000 }, rateLimits: [], promptCache },
+  }))
+  on('session.cwd', () => ({ value: '/tmp' }))
+  on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('vcs.detect', () => null)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('turn.step', async function* (_, e) {
+    const usage = {
+      input_tokens: 100,
+      output_tokens: 50,
+      cache_read_input_tokens: 900,
+      cache_creation_input_tokens: 0,
+      model: 'claude-opus-5-5',
+    }
+    yield { kind: 'text', index: 0, text: 'hi' }
+    yield { kind: 'stop', stopReason: 'end_turn', usage }
+
+    return { turnId: e.turnId, index: e.index, answer: 'hi', toolUses: [], stopReason: 'end_turn', usage }
+  })
+
+  await $.session.start({ cwd: '/tmp', surface: 'desktop', isInteractive: true })
+  for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-opus-5-5', messageCount: 1 })) {
+    // 读完流
+  }
+
+  const cacheRow = async () => {
+    const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+    const row1 = String((await ui.findAll({ type: 'Svg' }))[0]?.props.source)
+    await ui.unmount()
+
+    return row1
+  }
+
+  // 过期时刻来自引擎（30 分钟后），而不是按 TTL 从请求时间推算（1 小时后）
+  await clock.advance(60_000)
+  let row1 = await cacheRow()
+  expect(row1).toContain('>90% hit</text>')
+  expect(row1).toContain('>29m</text>')
+
+  await clock.advance(30 * 60_000)
+  row1 = await cacheRow()
+  expect(row1).toContain('>expired</text>')
+  expect(row1).toContain('>84k</text>')
 })

@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, SessionUsage } from 'claude-code'
 
-import type { Limit, Snap } from '../types'
+import type { Limit, PromptCache, Snap } from '../types'
 import { rowSvg } from './svg'
 import type { Piece, Seg, Tone } from './svg'
 
@@ -9,7 +9,7 @@ const EMPTY: Snap = { limits: [], sessionCacheRead: 0, sessionInputTotal: 0 }
 
 // 字段变了就改 shape 标签：热重载后旧值会被当作不存在。
 const snap = atom({ plugin: 'cc-statusline', key: 'snap' } as const, EMPTY, {
-  shape: 'snap-3',
+  shape: 'snap-4',
 })
 const now = atom({ plugin: 'cc-statusline', key: 'now' } as const, 0)
 
@@ -29,14 +29,37 @@ const patch = async ($: EngineInterface, p: Partial<Snap>) => {
   }
 }
 
-const fromUsage = (u: Pick<SessionUsage, 'context' | 'rateLimits' | 'cost'>): Partial<Snap> => ({
+const fromCache = (c: SessionUsage['promptCache']): PromptCache | undefined =>
+  c === undefined ? undefined : { expiresAt: c.expiresAt, ttl: c.ttl, recacheTokens: c.recacheTokens }
+
+const fromUsage = (u: Pick<SessionUsage, 'context' | 'rateLimits' | 'cost' | 'promptCache'>): Partial<Snap> => ({
   ctxTokens: u.context.tokens,
   ctxWindow: u.context.window,
   ctxPercent: u.context.percent,
   costUsd: u.cost?.usd,
   costHasUnknownPrice: u.cost?.hasUnknownPrice === true,
   limits: u.rateLimits.map(l => ({ ...l })),
+  promptCache: fromCache(u.promptCache),
 })
+
+// 缓存什么时候过期：新版引擎直接给出；旧版没有，按最近一次读写缓存的请求发出时间加 TTL 推算。
+const cacheExpiry = (s: Snap): { expiresAt: number; ttlMs: number; isEstimate: boolean } | undefined => {
+  if (s.promptCache !== undefined) {
+    const ttlMs = s.promptCache.ttl === '1h' ? ONE_HOUR : FIVE_MIN
+
+    return s.promptCache.expiresAt === undefined
+      ? undefined
+      : { expiresAt: s.promptCache.expiresAt, ttlMs, isEstimate: false }
+  }
+
+  if (s.cacheTouchedAt === undefined) {
+    return undefined
+  }
+
+  const ttlMs = s.cacheTtlMs ?? FIVE_MIN
+
+  return { expiresAt: s.cacheTouchedAt + ttlMs, ttlMs, isEstimate: true }
+}
 
 const refreshVcs = async ($: EngineInterface) => {
   const copy = await $.vcs.detect({ path: await $.session.cwd() })
@@ -109,20 +132,28 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await patch($, { ...fromUsage(await $.session.usage()), model: await $.session.model() })
     void refreshVcs($).catch(() => patch($, { branch: undefined }))
+    let vcsAt = await $.clock.now()
+
     // 时间只在显示可能变化时写入：缓存最后一分钟按秒，其余 10 秒一档。
+    // git 每 30 秒刷新一次，会话外切分支、提交也能跟上。
     $.clock.every(1000, () => {
       void (async () => {
         const t = await $.clock.now()
         const s = await read($, snap)
-        const left =
-          s.cacheTouchedAt === undefined ? Infinity : s.cacheTouchedAt + (s.cacheTtlMs ?? FIVE_MIN) - t
+        const expiry = cacheExpiry(s)
+        const left = expiry === undefined ? Infinity : expiry.expiresAt - t
         const step = left > -1000 && left <= 61_000 ? 1000 : 10_000
         const bucket = Math.floor(t / step) * step
 
         if ((await read($, now)) !== bucket) {
           await update($, now, () => bucket)
         }
-      })()
+
+        if (t - vcsAt >= 30_000) {
+          vcsAt = t
+          await refreshVcs($)
+        }
+      })().catch(() => undefined)
     })
 
     return next(e)
@@ -179,6 +210,11 @@ export const register: Register = on => {
       }
 
       yield chunk
+    }
+
+    // 请求结束后引擎才更新缓存的过期时间，这时再读一次。
+    if (isMain) {
+      await patch($, { promptCache: fromCache((await $.session.usage()).promptCache) })
     }
   })
 
@@ -256,21 +292,28 @@ export const register: Register = on => {
       ]
       let expiry = ''
 
-      // 缓存过期倒计时跟在命中率后面；快过期变黄，过期变红。
-      if (s.cacheTouchedAt !== undefined) {
-        const ttl = s.cacheTtlMs ?? FIVE_MIN
-        const ttlName = ttl === ONE_HOUR ? '1 小时' : '5 分钟'
-        const left = s.cacheTouchedAt + ttl - t
+      // 缓存过期倒计时跟在命中率后面；快过期变黄，过期变红，过期后附上下次要重新写入的 token 数。
+      const cache = cacheExpiry(s)
+
+      if (cache !== undefined) {
+        const ttlName = cache.ttlMs === ONE_HOUR ? '1 小时' : '5 分钟'
+        const left = cache.expiresAt - t
+        const recache = s.promptCache?.recacheTokens
 
         if (e.props.isWorking) {
-          pieces.push({ t: 'text', s: ttl === ONE_HOUR ? '1h' : '5m' })
+          pieces.push({ t: 'text', s: cache.ttlMs === ONE_HOUR ? '1h' : '5m' })
           expiry = `\n缓存（${ttlName}）正在随请求续期`
         } else if (left > 0) {
           pieces.push({ t: 'text', s: countdown(left), tone: left <= 60_000 ? 'warn' : undefined })
-          expiry = `\n缓存约在 ${resetAt(s.cacheTouchedAt + ttl, t)} 过期（${ttlName} TTL，按最近一次请求推算）`
+          expiry = `\n缓存约在 ${resetAt(cache.expiresAt, t)} 过期（${ttlName} TTL${cache.isEstimate ? '，按最近一次请求推算' : ''}）`
         } else {
           pieces.push({ t: 'text', s: 'expired', tone: 'crit' })
-          expiry = '\n缓存已过期，下一次请求会重新写入'
+
+          if (recache !== undefined && recache > 0) {
+            pieces.push({ t: 'text', s: tokens(recache), tone: 'crit', isDim: true })
+          }
+
+          expiry = `\n缓存已过期，下一次请求会重新写入${recache === undefined ? '' : ` ${recache.toLocaleString()} token`}`
         }
       }
 

@@ -1,5 +1,8 @@
 export type Limit = { kind: string; percentUsed: number; resetsAt?: string }
 
+/** 引擎给出的 prompt cache 数据（新版 Claude Code 才有）。 */
+export type PromptCache = { expiresAt?: number; ttl: '5m' | '1h'; recacheTokens?: number }
+
 export type Snap = {
   model?: string
   effort?: string
@@ -23,6 +26,7 @@ export type Snap = {
   sessionCacheRead: number
   sessionInputTotal: number
   cacheTouchedAt?: number
+  promptCache?: PromptCache
   cacheTtlMs?: number
 }
 
