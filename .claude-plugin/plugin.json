@@ -1,6 +1,6 @@
 {
   "name": "cc-statusline",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Claude Code 桌面端输入框上方的两行状态条：模型、git、上下文、缓存、费用、首字延迟、速度和 5 小时/周额度",
   "author": { "name": "BlueOcean223" },
   "homepage": "https://github.com/BlueOcean223/cc-statusline",
