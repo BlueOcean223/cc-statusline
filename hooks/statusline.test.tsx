@@ -32,6 +32,7 @@ test('一次请求后各项指标算对并画出来', async ($, on) => {
   }))
   on('session.cwd', () => ({ value: '/repo' }))
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('session.surfaces', () => ({ value: ['desktop'] }))
   let detects = 0
   on('vcs.detect', () => {
     detects += 1
@@ -175,6 +176,7 @@ test('新版引擎给出 promptCache 时按它倒计时，过期后显示要重�
   }))
   on('session.cwd', () => ({ value: '/tmp' }))
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('session.surfaces', () => ({ value: ['desktop'] }))
   on('vcs.detect', () => null)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('turn.step', async function* (_, e) {

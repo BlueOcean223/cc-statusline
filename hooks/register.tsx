@@ -61,26 +61,46 @@ const cacheExpiry = (s: Snap): { expiresAt: number; ttlMs: number; isEstimate: b
   return { expiresAt: s.cacheTouchedAt + ttlMs, ttlMs, isEstimate: true }
 }
 
+// 启动、每轮结束和定时器都会刷新 git，查询可能交错返回：每次刷新编号，只采用最新一次的结果。
+let vcsSeq = 0
+
 const refreshVcs = async ($: EngineInterface) => {
-  const copy = await $.vcs.detect({ path: await $.session.cwd() })
+  const seq = ++vcsSeq
 
-  if (copy === null) {
-    await patch($, { branch: null })
-    return
+  try {
+    const copy = await $.vcs.detect({ path: await $.session.cwd() })
+
+    if (copy === null) {
+      if (seq === vcsSeq) {
+        await patch($, { branch: null })
+      }
+
+      return
+    }
+
+    const [status, diff] = await Promise.all([
+      $.vcs.status({ path: copy.root }),
+      $.vcs.diff({ path: copy.root, vcs: copy.vcs, base: 'head', isStatOnly: true }),
+    ])
+    const files = diff.unknown === undefined ? diff.files : undefined
+    // 状态查询失败时用 diff 判断有没有改动；两个都失败就是未知（undefined），不当成干净。
+    const dirty =
+      status.unknown === undefined ? status.changes.length : files === undefined ? undefined : files.length
+
+    if (seq === vcsSeq) {
+      await patch($, {
+        branch: copy.branch ?? copy.revision?.slice(0, 7) ?? null,
+        dirty,
+        unpublished: status.unknown === undefined ? status.unpublished : undefined,
+        linesAdded: (files ?? []).reduce((n, f) => n + f.added, 0),
+        linesRemoved: (files ?? []).reduce((n, f) => n + f.removed, 0),
+      })
+    }
+  } catch {
+    if (seq === vcsSeq) {
+      await patch($, { branch: undefined })
+    }
   }
-
-  const [status, diff] = await Promise.all([
-    $.vcs.status({ path: copy.root }),
-    $.vcs.diff({ path: copy.root, vcs: copy.vcs, base: 'head', isStatOnly: true }),
-  ])
-  const files = diff.unknown === undefined ? diff.files : []
-  await patch($, {
-    branch: copy.branch ?? copy.revision?.slice(0, 7) ?? null,
-    dirty: status.unknown === undefined ? status.changes.length : undefined,
-    unpublished: status.unknown === undefined ? status.unpublished : undefined,
-    linesAdded: files.reduce((n, f) => n + f.added, 0),
-    linesRemoved: files.reduce((n, f) => n + f.removed, 0),
-  })
 }
 
 // ---------- 格式化 ----------
@@ -131,13 +151,18 @@ const LIMIT_NAMES: Record<string, string> = { five_hour: '5 小时额度', seven
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await patch($, { ...fromUsage(await $.session.usage()), model: await $.session.model() })
-    void refreshVcs($).catch(() => patch($, { branch: undefined }))
+    void refreshVcs($)
     let vcsAt = await $.clock.now()
 
     // 时间只在显示可能变化时写入：缓存最后一分钟按秒，其余 10 秒一档。
     // git 每 30 秒刷新一次，会话外切分支、提交也能跟上。
+    // 只有终端连着时状态条不画，这些都跳过。
     $.clock.every(1000, () => {
       void (async () => {
+        if (!(await $.session.surfaces()).some(x => x !== 'terminal')) {
+          return
+        }
+
         const t = await $.clock.now()
         const s = await read($, snap)
         const expiry = cacheExpiry(s)
@@ -166,19 +191,30 @@ export const register: Register = on => {
   })
 
   on('turn.complete', async ($, e, next) => {
-    void refreshVcs($).catch(() => patch($, { branch: undefined }))
+    void refreshVcs($)
 
     return next(e)
   })
 
+  // 切换模型后立刻显示新模型；新模型的思考等级要等下一次请求才知道，先不显示。
+  on('classic.PostModelSwitch', async ($, e, next) => {
+    await patch($, { model: e.to_model, effort: undefined })
+
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
   // 一次模型请求：从发出到第一个内容块是 TTFT，第一个块到结束算输出速度。
+  // 每次请求的指标都按这一次写，测不出来就清空，不沿用上一次的值。
   on('turn.step', async function* ($, e, next) {
     const isMain = e.agentId === undefined
     const sentAt = await $.clock.now()
     let firstAt = 0
 
     for await (const chunk of next(e)) {
-      if (isMain && firstAt === 0 && chunk.kind !== 'engine') {
+      const isContent =
+        chunk.kind === 'text' || chunk.kind === 'thinking' || chunk.kind === 'tool' || chunk.kind === 'input'
+
+      if (isMain && firstAt === 0 && isContent) {
         firstAt = await $.clock.now()
       }
 
@@ -194,9 +230,9 @@ export const register: Register = on => {
         await update($, snap, s => ({
           ...s,
           model: u.model,
-          effort: e.effort === undefined ? s.effort : String(e.effort),
-          ttftMs: firstAt === 0 ? s.ttftMs : firstAt - sentAt,
-          tps: genMs >= 300 ? (u.output_tokens / genMs) * 1000 : s.tps,
+          effort: e.effort === undefined ? undefined : String(e.effort),
+          ttftMs: firstAt === 0 ? undefined : firstAt - sentAt,
+          tps: genMs >= 300 && u.output_tokens > 0 ? (u.output_tokens / genMs) * 1000 : undefined,
           lastOutputTokens: u.output_tokens,
           hitRate: totalIn > 0 ? u.cache_read_input_tokens / totalIn : s.hitRate,
           lastCacheRead: u.cache_read_input_tokens,
@@ -227,8 +263,9 @@ export const register: Register = on => {
 
     const { Box, Svg } = els
     const s = await read($, snap)
-    const tick = await read($, now)
-    const t = tick > 0 ? tick : await $.clock.now()
+    // 读 now 只为订阅重绘节奏；剩余时间要用真实时间算，取整后的时间会让倒计时回跳。
+    await read($, now)
+    const t = await $.clock.now()
     const levelTone = (pct: number, base: Tone, warnAt = 75, critAt = 90): Tone =>
       pct >= critAt ? 'crit' : pct >= warnAt ? 'warn' : base
 
@@ -255,7 +292,7 @@ export const register: Register = on => {
         tone: 'git',
         title:
           `分支 ${s.branch}` +
-          ((s.dirty ?? 0) > 0 ? `\n${s.dirty} 个文件有未提交修改` : '\n工作区干净') +
+          (s.dirty === undefined ? '\n工作区状态未知' : s.dirty > 0 ? `\n${s.dirty} 个文件有未提交修改` : '\n工作区干净') +
           (ahead > 0 ? `\n${ahead} 个提交未推送` : '') +
           (added + removed > 0 ? `\n相对 HEAD：+${added} −${removed} 行` : ''),
         pieces: [
@@ -283,18 +320,26 @@ export const register: Register = on => {
       })
     }
 
-    if (s.hitRate !== undefined) {
-      const pct = Math.round(s.hitRate * 100)
+    // 命中率要等一次完整请求才有；过期时间引擎可能一开始就给了，两者各自显示。
+    const cache = cacheExpiry(s)
+
+    if (s.hitRate !== undefined || cache !== undefined) {
+      const pct = s.hitRate === undefined ? undefined : Math.round(s.hitRate * 100)
       const session = s.sessionInputTotal > 0 ? Math.round((s.sessionCacheRead / s.sessionInputTotal) * 100) : pct
-      const pieces: Piece[] = [
-        { t: 'icon', name: 'cache' },
-        { t: 'text', s: `${pct}% hit` },
-      ]
-      let expiry = ''
+      const pieces: Piece[] = [{ t: 'icon', name: 'cache' }]
+      const lines: string[] = []
+
+      if (pct !== undefined) {
+        pieces.push({ t: 'text', s: `${pct}% hit` })
+        lines.push(
+          `最近一次请求缓存命中 ${pct}%`,
+          `缓存读取 ${(s.lastCacheRead ?? 0).toLocaleString()} token` +
+            ((s.lastCacheWrite ?? 0) > 0 ? ` · 写入 ${(s.lastCacheWrite ?? 0).toLocaleString()} token` : ''),
+          `本会话累计命中 ${session}%`,
+        )
+      }
 
       // 缓存过期倒计时跟在命中率后面；快过期变黄，过期变红，过期后附上下次要重新写入的 token 数。
-      const cache = cacheExpiry(s)
-
       if (cache !== undefined) {
         const ttlName = cache.ttlMs === ONE_HOUR ? '1 小时' : '5 分钟'
         const left = cache.expiresAt - t
@@ -302,10 +347,10 @@ export const register: Register = on => {
 
         if (e.props.isWorking) {
           pieces.push({ t: 'text', s: cache.ttlMs === ONE_HOUR ? '1h' : '5m' })
-          expiry = `\n缓存（${ttlName}）正在随请求续期`
+          lines.push(`缓存（${ttlName}）正在随请求续期`)
         } else if (left > 0) {
           pieces.push({ t: 'text', s: countdown(left), tone: left <= 60_000 ? 'warn' : undefined })
-          expiry = `\n缓存约在 ${resetAt(cache.expiresAt, t)} 过期（${ttlName} TTL${cache.isEstimate ? '，按最近一次请求推算' : ''}）`
+          lines.push(`缓存约在 ${resetAt(cache.expiresAt, t)} 过期（${ttlName} TTL${cache.isEstimate ? '，按最近一次请求推算' : ''}）`)
         } else {
           pieces.push({ t: 'text', s: 'expired', tone: 'crit' })
 
@@ -313,18 +358,13 @@ export const register: Register = on => {
             pieces.push({ t: 'text', s: tokens(recache), tone: 'crit', isDim: true })
           }
 
-          expiry = `\n缓存已过期，下一次请求会重新写入${recache === undefined ? '' : ` ${recache.toLocaleString()} token`}`
+          lines.push(`缓存已过期，下一次请求会重新写入${recache === undefined ? '' : ` ${recache.toLocaleString()} token`}`)
         }
       }
 
       row1.push({
-        tone: pct < 40 ? 'crit' : pct < 80 ? 'warn' : 'cache',
-        title:
-          `最近一次请求缓存命中 ${pct}%` +
-          `\n缓存读取 ${(s.lastCacheRead ?? 0).toLocaleString()} token` +
-          ((s.lastCacheWrite ?? 0) > 0 ? ` · 写入 ${(s.lastCacheWrite ?? 0).toLocaleString()} token` : '') +
-          `\n本会话累计命中 ${session}%` +
-          expiry,
+        tone: pct === undefined ? 'cache' : pct < 40 ? 'crit' : pct < 80 ? 'warn' : 'cache',
+        title: lines.join('\n'),
         pieces,
       })
     }
@@ -370,6 +410,21 @@ export const register: Register = on => {
 
     for (const l of s.limits as Limit[]) {
       const at = l.resetsAt === undefined ? NaN : Date.parse(l.resetsAt)
+
+      // 过了重置时间还没收到新读数：旧用量已作废，先显示灰色的 0%。
+      if (Number.isFinite(at) && at <= t) {
+        row2.push({
+          tone: 'muted',
+          title: `${LIMIT_NAMES[l.kind] ?? l.kind}已在 ${new Date(at).toLocaleString()} 重置，等待新的读数`,
+          pieces: [
+            { t: 'tag', s: LIMIT_TAGS[l.kind] ?? l.kind },
+            { t: 'bar', frac: 0 },
+            { t: 'text', s: '0%' },
+          ],
+        })
+        continue
+      }
+
       const span = WINDOW_MS[l.kind]
       // 匀速进度：已用比例减去窗口已过去的比例，正数说明用得比匀速快。
       const pace =

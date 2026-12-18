@@ -25,6 +25,8 @@ Claude Code 桌面端的状态条 mod。它在输入框上方画两行，用图�
 | `5h` | 5 小时额度：用量细条、百分比 · 重置时刻 | `23% · 20:30` |
 | `7d` | 每周额度：用量细条、百分比 · 重置时刻 · 相对匀速进度 | `41% · Thu 18:00 · ↓5%` |
 
+额度过了重置时间、还没收到新读数时，显示灰色的 `0%`。
+
 颜色随数值变化：上下文超过 75%、额度超过 70% 变黄，超过 90% 变红；缓存只剩最后一分钟时倒计时变黄并按秒走，过期后显示红色的 `expired`，后面跟着下一次请求要重新写入缓存的 token 数（如 `expired · 84k`），提醒你下一条消息会贵一些。
 
 git 段只在会话目录是 git 仓库时出现，空闲时每 30 秒刷新一次；5h 和 7d 额度只有订阅账号才有。
@@ -70,7 +72,8 @@ hooks/
   hooks.json         指向 register.tsx
   register.tsx       采集数据并组装两行状态条
   svg.ts             把一行画成 SVG：图标、圆环、细条、配色
-  statusline.test.tsx
+  statusline.test.tsx  主流程测试
+  regression.test.tsx  回归用例
 types/index.d.ts     状态数据的类型
 ```
 
@@ -81,6 +84,12 @@ types/index.d.ts     状态数据的类型
 ```bash
 claude plugin validate .
 claude plugin test .
+```
+
+类型检查用的 `tsconfig.json` 继承自 `.claude-plugin/types/tsconfig.json`，这个目录不进仓库，要等 Claude Code 从本地目录加载过一次 mod 才会生成。刚克隆下来时，先按上面的方式加载一次，再运行：
+
+```bash
+npx -p typescript tsc -p .
 ```
 
 每行整体画成一张 SVG，因为 mod 拿不到桌面端当前的深浅主题，SVG 里用 `prefers-color-scheme` 切换两套颜色。SVG 不开可交互模式：那个模式用 iframe 绘制，内容一变就整体重载，会闪。
